@@ -3,7 +3,7 @@ title: Enterprise Finance OpenEnv
 sdk: docker
 app_port: 7860
 pinned: false
-short_description: OpenEnv environment for enterprise finance and intercompany reconciliation.
+short_description: OpenEnv for enterprise finance reconciliation.
 ---
 
 # Enterprise Finance OpenEnv
