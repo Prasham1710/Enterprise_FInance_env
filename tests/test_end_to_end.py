@@ -132,6 +132,7 @@ async def test_openai_policy_path_can_solve_easy_with_fake_client() -> None:
     summary = await run_openai_episode(
         LocalAsyncAdapter("easy"),
         llm_client=FakeOpenAIClient(),
+        api_base_url="https://router.huggingface.co/v1",
         difficulty="easy",
         model="fake-model",
         max_steps=200,
