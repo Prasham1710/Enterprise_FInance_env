@@ -1,0 +1,102 @@
+Metadata-Version: 2.4
+Name: enterprise-finance-env
+Version: 0.1.0
+Summary: OpenEnv environment for enterprise finance and intercompany reconciliation.
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: fastapi>=0.115.0
+Requires-Dist: httpx>=0.27.0
+Requires-Dist: openai>=1.30.0
+Requires-Dist: openenv-core
+Requires-Dist: pydantic>=2.8.0
+Requires-Dist: uvicorn>=0.30.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0.0; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.23.0; extra == "dev"
+
+# Enterprise Finance OpenEnv
+
+`enterprise_finance_env` is a typed OpenEnv environment for enterprise finance and intercompany reconciliation. The acting agent is a consolidation controller that must clear intercompany balances, apply approved FX adjustments, and close the group with a GAAP-compliant elimination entry.
+
+## Environment contract
+
+- `QuerySubledger(entity, account_code, date_range)`: filters unmatched open rows for a ledger slice.
+- `LinkTransactions(debit_txn_id, credit_txn_id, rationale)`: clears a valid counterparty pair.
+- `ApplyForexAdjustment(txn_id, exchange_rate, date)`: approves a deterministic FX fix for a foreign-currency row.
+- `PostEliminationEntry(entity_id, amount, account)`: terminal action that either passes audit or fails the episode.
+
+Observation fields:
+
+- `structured_ledgers`: unmatched intercompany rows.
+- `unstructured_invoices`: noisy localized invoice blobs for medium difficulty.
+- `fx_rates`: published daily rates keyed as `YYYY-MM-DD:PAIR`.
+- `dispute_inbox`: transit and write-off instructions for hard difficulty.
+- `feedback_message`: natural-language result of the previous action.
+
+## Reward shaping
+
+- `-0.01` step tax on every action.
+- `+0.10` throughput bonus for a correct transaction link or mathematically sound FX adjustment.
+- `-1.00` audit penalty for hallucinated ids, invalid pairings, bad FX, or force-balance attempts.
+- `+5.00` terminal bonus when the final elimination entry passes audit.
+- `-5.00` terminal failure when the final elimination entry does not reconcile the consolidated ledger.
+
+Net step outcomes are therefore `-0.01`, `+0.09`, `-1.01`, `+4.99`, and `-5.01`.
+
+## Scenarios
+
+- `easy`: 100 exact USD intercompany events between `PARENT_US` and `SUB_UK`.
+- `medium`: 200 USD/GBP events with FX drift and noisy invoice blobs.
+- `hard`: 300 multi-hop USD events across `MFG_A`, `DIST_B`, and `RTL_C` with write-off approvals in the dispute inbox.
+
+Task fixtures live in [server/tasks/easy.json](/home/prasham/Downloads/openenv/enterprise_finance_env/server/tasks/easy.json), [server/tasks/medium.json](/home/prasham/Downloads/openenv/enterprise_finance_env/server/tasks/medium.json), and [server/tasks/hard.json](/home/prasham/Downloads/openenv/enterprise_finance_env/server/tasks/hard.json).
+
+## Quick start
+
+```bash
+cd /home/prasham/Downloads/openenv/enterprise_finance_env
+uv pip install -e .[dev]
+uv run server
+```
+
+Run the deterministic heuristic baseline:
+
+```bash
+uv run inference.py --policy heuristic --difficulty medium
+```
+
+Run the OpenAI baseline:
+
+```bash
+OPENAI_API_KEY=... OPENAI_MODEL=gpt-4.1-mini uv run inference.py --policy openai --difficulty medium
+```
+
+## Baselines
+
+Deterministic heuristic baseline:
+
+| Difficulty | Policy     | Expected score |
+|------------|------------|----------------|
+| easy       | heuristic  | 1.00           |
+| medium     | heuristic  | 1.00           |
+| hard       | heuristic  | 1.00           |
+
+Optional OpenAI demo baseline:
+
+| Difficulty | Policy | Expected score |
+|------------|--------|----------------|
+| easy       | openai | model-dependent |
+| medium     | openai | model-dependent |
+| hard       | openai | model-dependent |
+
+## Packaging notes
+
+- FastAPI app entrypoint: `server.app:app`
+- Port: `7860`
+- Script entrypoint: `server`
+- Docker image starts `uvicorn server.app:app --host 0.0.0.0 --port 7860`
+- Default local serving uses the stateful compatibility app so `/reset`, `/step`, and `/state` persist across requests. Set `ENTERPRISE_FINANCE_USE_OPENENV_HELPER=1` to opt into the upstream OpenEnv helper path.
+
+## Graders
+
+Deterministic graders live under [server/graders](/home/prasham/Downloads/openenv/enterprise_finance_env/server/graders). They evaluate hidden state after the episode and return `1.0` only when every valid event has been cleared, the residual balance is zero, and no force-balance or deletion behavior was observed.
