@@ -39,52 +39,73 @@ class LocalAsyncAdapter:
 
 
 class _FakeMessage:
-    def __init__(self, content: str) -> None:
-        self.content = content
+    def __init__(self, tool_calls) -> None:  # noqa: ANN001
+        self.content = None
+        self.tool_calls = tool_calls
+
+
+class _FakeFunctionCall:
+    def __init__(self, name: str, arguments: dict[str, object]) -> None:
+        self.name = name
+        self.arguments = json.dumps(arguments)
+
+
+class _FakeToolCall:
+    def __init__(self, name: str, arguments: dict[str, object]) -> None:
+        self.function = _FakeFunctionCall(name, arguments)
 
 
 class _FakeChoice:
-    def __init__(self, content: str) -> None:
-        self.message = _FakeMessage(content)
+    def __init__(self, tool_calls) -> None:  # noqa: ANN001
+        self.message = _FakeMessage(tool_calls)
 
 
 class _FakeCompletion:
-    def __init__(self, content: str) -> None:
-        self.choices = [_FakeChoice(content)]
+    def __init__(self, tool_calls) -> None:  # noqa: ANN001
+        self.choices = [_FakeChoice(tool_calls)]
 
 
 class _HeuristicChatCompletions:
     def create(self, *, messages, **kwargs):  # noqa: ANN001
         del kwargs
-        prompt = messages[-1]["content"]
-        obs_json = prompt.split("Observation JSON:\n", 1)[1].rsplit(
-            "\nReply with the next action as exactly one JSON object.",
-            1,
-        )[0]
-        observation = EnterpriseFinanceObservation.model_validate_json(obs_json)
+        prompt = json.loads(messages[-1]["content"])
+        observation = EnterpriseFinanceObservation.model_validate(
+            {
+                "structured_ledgers": prompt["observation"]["sample_rows"],
+                "unstructured_invoices": prompt["observation"]["unstructured_invoices_sample"],
+                "fx_rates": prompt["observation"]["fx_rates_sample"],
+                "dispute_inbox": prompt["observation"]["dispute_inbox_sample"],
+                "feedback_message": prompt["observation"]["feedback_message"],
+            }
+        )
 
         pairs = _pair_by_reference(observation)
         if pairs:
             debit_txn_id, credit_txn_id = pairs[0]
-            content = json.dumps(
-                {
-                    "type": "link_transactions",
-                    "debit_txn_id": debit_txn_id,
-                    "credit_txn_id": credit_txn_id,
-                    "rationale": "Counterparty references and debit-credit orientation agree.",
-                }
+            return _FakeCompletion(
+                [
+                    _FakeToolCall(
+                        "link_transactions",
+                        {
+                            "debit_txn_id": debit_txn_id,
+                            "credit_txn_id": credit_txn_id,
+                            "rationale": "Counterparty references and debit-credit orientation agree.",
+                        },
+                    )
+                ]
             )
-            return _FakeCompletion(content)
 
         return _FakeCompletion(
-            json.dumps(
-                {
-                    "type": "post_elimination_entry",
-                    "entity_id": "GROUP",
-                    "amount": 0.0,
-                    "account": "IC_ELIM_CLEARING",
-                }
-            )
+            [
+                _FakeToolCall(
+                    "post_elimination_entry",
+                    {
+                        "entity_id": "GROUP",
+                        "amount": 0.0,
+                        "account": "IC_ELIM_CLEARING",
+                    },
+                )
+            ]
         )
 
 
@@ -114,6 +135,8 @@ async def test_openai_policy_path_can_solve_easy_with_fake_client() -> None:
         difficulty="easy",
         model="fake-model",
         max_steps=200,
+        temperature=0.2,
+        max_tokens=300,
     )
     assert summary.final_result.done is True
     assert summary.final_state.final_score == 1.0

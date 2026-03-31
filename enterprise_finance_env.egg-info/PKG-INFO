@@ -8,11 +8,20 @@ Requires-Dist: fastapi>=0.115.0
 Requires-Dist: httpx>=0.27.0
 Requires-Dist: openai>=1.30.0
 Requires-Dist: openenv-core
+Requires-Dist: python-dotenv>=1.0.0
 Requires-Dist: pydantic>=2.8.0
 Requires-Dist: uvicorn>=0.30.0
 Provides-Extra: dev
 Requires-Dist: pytest>=8.0.0; extra == "dev"
 Requires-Dist: pytest-asyncio>=0.23.0; extra == "dev"
+
+---
+title: Enterprise Finance OpenEnv
+sdk: docker
+app_port: 7860
+pinned: false
+short_description: OpenEnv for enterprise finance reconciliation.
+---
 
 # Enterprise Finance OpenEnv
 
@@ -55,21 +64,49 @@ Task fixtures live in [server/tasks/easy.json](/home/prasham/Downloads/openenv/e
 
 ```bash
 cd /home/prasham/Downloads/openenv/enterprise_finance_env
-uv pip install -e .[dev]
-uv run server
+uv venv .venv
+UV_CACHE_DIR=/tmp/uv-cache uv pip install --python .venv/bin/python -e .[dev]
 ```
 
-Run the deterministic heuristic baseline:
+Run the test suite and OpenEnv validation:
 
 ```bash
-uv run inference.py --policy heuristic --difficulty medium
+UV_CACHE_DIR=/tmp/uv-cache .venv/bin/pytest -q
+UV_CACHE_DIR=/tmp/uv-cache .venv/bin/openenv validate .
 ```
 
-Run the OpenAI baseline:
+Start the environment API locally:
 
 ```bash
-OPENAI_API_KEY=... OPENAI_MODEL=gpt-4.1-mini uv run inference.py --policy openai --difficulty medium
+docker build -t enterprise-finance-env .
+docker run --rm -p 7860:7860 enterprise-finance-env
 ```
+
+In a second terminal, smoke-test the HTTP API:
+
+```bash
+curl http://127.0.0.1:7860/health
+curl -X POST http://127.0.0.1:7860/reset -H 'content-type: application/json' -d '{}'
+```
+
+Run the deterministic heuristic baseline against that live API:
+
+```bash
+ENV_BASE_URL=http://127.0.0.1:7860 \
+.venv/bin/python inference.py --policy heuristic --difficulty medium
+```
+
+Run the OpenAI baseline against that same environment API:
+
+```bash
+ENV_BASE_URL=http://127.0.0.1:7860 \
+API_BASE_URL=https://router.huggingface.co/v1 \
+HF_TOKEN=... \
+MODEL_NAME=gpt-4.1-mini \
+.venv/bin/python inference.py --policy openai --difficulty medium
+```
+
+If you run `inference.py` without starting the environment server first, the script will fail because it expects a live HTTP endpoint at `ENV_BASE_URL`.
 
 ## Baselines
 
@@ -94,8 +131,42 @@ Optional OpenAI demo baseline:
 - FastAPI app entrypoint: `server.app:app`
 - Port: `7860`
 - Script entrypoint: `server`
+- Root `Dockerfile` is the Hugging Face Spaces build target and also satisfies the pre-validation `docker build` check.
 - Docker image starts `uvicorn server.app:app --host 0.0.0.0 --port 7860`
 - Default local serving uses the stateful compatibility app so `/reset`, `/step`, and `/state` persist across requests. Set `ENTERPRISE_FINANCE_USE_OPENENV_HELPER=1` to opt into the upstream OpenEnv helper path.
+
+## Hugging Face Spaces deployment
+
+1. Create a new Hugging Face Space and choose **Docker** as the SDK.
+2. Push this repository as-is. The README metadata already sets `sdk: docker` and `app_port: 7860`, and the root `Dockerfile` starts `uvicorn server.app:app --host 0.0.0.0 --port 7860`.
+3. In the Space settings, add secrets only if you want to run the optional LLM baseline from somewhere else. The environment container itself does not require an API key to serve `/reset`, `/step`, `/state`, `/schema`, and `/health`.
+4. Wait for the Space build to finish, then confirm the deployed Space answers `POST /reset` and `GET /health`.
+5. Run the pre-validation checks locally against your Space URL:
+
+```bash
+cd /home/prasham/Downloads/openenv/enterprise_finance_env
+docker build -t enterprise-finance-env .
+UV_CACHE_DIR=/tmp/uv-cache .venv/bin/openenv validate .
+curl https://YOUR_SPACE.hf.space/health
+curl -X POST https://YOUR_SPACE.hf.space/reset -H 'content-type: application/json' -d '{}'
+```
+
+6. To run the deterministic baseline against the deployed Space instead of local Docker:
+
+```bash
+ENV_BASE_URL=https://YOUR_SPACE.hf.space \
+.venv/bin/python inference.py --policy heuristic --difficulty easy
+```
+
+7. To run the OpenAI baseline against the deployed Space:
+
+```bash
+ENV_BASE_URL=https://YOUR_SPACE.hf.space \
+API_BASE_URL=https://router.huggingface.co/v1 \
+HF_TOKEN=... \
+MODEL_NAME=gpt-4.1-mini \
+.venv/bin/python inference.py --policy openai --difficulty easy
+```
 
 ## Graders
 
