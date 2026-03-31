@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, Generic, Optional, TypeVar
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -167,6 +168,309 @@ def _serialize_observation(observation: Observation) -> Dict[str, Any]:
     }
 
 
+def _root_page_html(env_name: str) -> str:
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{env_name}</title>
+  <style>
+    :root {{
+      color-scheme: light;
+      --bg: #f6f4ef;
+      --panel: #fffdf8;
+      --ink: #18222d;
+      --muted: #556270;
+      --accent: #0f766e;
+      --accent-strong: #115e59;
+      --line: #d7d1c7;
+      --warn: #9a3412;
+      --code: #f2efe8;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(circle at top right, rgba(15, 118, 110, 0.16), transparent 26%),
+        linear-gradient(180deg, #faf8f2 0%, var(--bg) 100%);
+      color: var(--ink);
+    }}
+    main {{
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 32px 20px 48px;
+    }}
+    .hero {{
+      display: grid;
+      gap: 14px;
+      margin-bottom: 24px;
+    }}
+    h1 {{
+      margin: 0;
+      font-size: clamp(2rem, 4vw, 3.4rem);
+      line-height: 1.05;
+    }}
+    p {{
+      margin: 0;
+      color: var(--muted);
+      max-width: 74ch;
+    }}
+    .grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }}
+    .panel {{
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 18px;
+      box-shadow: 0 10px 30px rgba(24, 34, 45, 0.06);
+    }}
+    .panel h2 {{
+      margin: 0 0 12px;
+      font-size: 1.05rem;
+    }}
+    .row {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+    }}
+    label {{
+      display: grid;
+      gap: 6px;
+      font-size: 0.92rem;
+      color: var(--muted);
+      width: 100%;
+    }}
+    select, button, textarea {{
+      font: inherit;
+    }}
+    select, textarea {{
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: white;
+      padding: 12px 14px;
+      color: var(--ink);
+    }}
+    textarea {{
+      min-height: 220px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--code);
+    }}
+    button {{
+      border: 0;
+      border-radius: 999px;
+      padding: 11px 16px;
+      background: var(--accent);
+      color: white;
+      cursor: pointer;
+      font-weight: 600;
+    }}
+    button:hover {{
+      background: var(--accent-strong);
+    }}
+    .secondary {{
+      background: #dbe9e7;
+      color: var(--accent-strong);
+    }}
+    .stats {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+    }}
+    .stat {{
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+      background: rgba(255, 255, 255, 0.75);
+    }}
+    .stat strong {{
+      display: block;
+      font-size: 1.15rem;
+      margin-top: 4px;
+    }}
+    .muted {{
+      color: var(--muted);
+    }}
+    .warning {{
+      color: var(--warn);
+    }}
+    code {{
+      background: var(--code);
+      padding: 2px 6px;
+      border-radius: 8px;
+    }}
+  </style>
+</head>
+<body>
+  <main>
+    <section class="hero">
+      <h1>Enterprise Finance OpenEnv</h1>
+      <p>
+        Interactive console for testing <code>/reset</code>, <code>/step</code>, <code>/state</code>,
+        and score outputs directly from the deployed environment.
+      </p>
+      <p class="muted">
+        Use the API endpoints for agent evaluation. This page is a manual playground for humans.
+      </p>
+    </section>
+
+    <section class="grid">
+      <div class="panel">
+        <h2>Episode Controls</h2>
+        <div class="row">
+          <label>
+            Difficulty
+            <select id="difficulty">
+              <option value="easy">easy</option>
+              <option value="medium">medium</option>
+              <option value="hard">hard</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <button id="reset-btn" type="button">Reset Episode</button>
+          <button id="state-btn" class="secondary" type="button">Refresh State</button>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="muted">Difficulty</span><strong id="stat-difficulty">-</strong></div>
+          <div class="stat"><span class="muted">Step Count</span><strong id="stat-step-count">-</strong></div>
+          <div class="stat"><span class="muted">Open Balance</span><strong id="stat-open-balance">-</strong></div>
+          <div class="stat"><span class="muted">Score</span><strong id="stat-score">-</strong></div>
+          <div class="stat"><span class="muted">Total Reward</span><strong id="stat-total-reward">-</strong></div>
+          <div class="stat"><span class="muted">Unmatched</span><strong id="stat-unmatched">-</strong></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Submit Action</h2>
+        <p class="muted">
+          Paste a JSON action body matching the environment schema.
+        </p>
+        <label>
+          Action JSON
+          <textarea id="action-json">{{
+  "type": "query_subledger",
+  "entity": "PARENT_US",
+  "account_code": "IC_AR",
+  "date_range": ["2026-01-01", "2026-01-31"]
+}}</textarea>
+        </label>
+        <div class="row">
+          <button id="step-btn" type="button">POST /step</button>
+        </div>
+        <p id="step-error" class="warning"></p>
+      </div>
+    </section>
+
+    <section class="grid" style="margin-top: 16px;">
+      <div class="panel">
+        <h2>Latest API Response</h2>
+        <label>
+          Response JSON
+          <textarea id="response-json" readonly></textarea>
+        </label>
+      </div>
+      <div class="panel">
+        <h2>Current State</h2>
+        <label>
+          State JSON
+          <textarea id="state-json" readonly></textarea>
+        </label>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const responseBox = document.getElementById("response-json");
+    const stateBox = document.getElementById("state-json");
+    const errorBox = document.getElementById("step-error");
+
+    function setJson(target, payload) {{
+      target.value = JSON.stringify(payload, null, 2);
+    }}
+
+    function setStat(id, value) {{
+      document.getElementById(id).textContent = value ?? "-";
+    }}
+
+    function updateScoreboard(state) {{
+      setStat("stat-difficulty", state.difficulty);
+      setStat("stat-step-count", state.step_count);
+      setStat("stat-open-balance", state.open_abs_balance);
+      setStat("stat-score", state.final_score ?? "in progress");
+      setStat("stat-total-reward", state.total_reward);
+      setStat("stat-unmatched", state.unmatched_valid_count);
+      setJson(stateBox, state);
+    }}
+
+    async function fetchJson(path, options = undefined) {{
+      const response = await fetch(path, options);
+      const payload = await response.json();
+      if (!response.ok) {{
+        throw new Error(JSON.stringify(payload));
+      }}
+      return payload;
+    }}
+
+    async function refreshState() {{
+      const state = await fetchJson("/state");
+      updateScoreboard(state);
+      return state;
+    }}
+
+    async function resetEpisode() {{
+      errorBox.textContent = "";
+      const difficulty = document.getElementById("difficulty").value;
+      const payload = await fetchJson("/reset", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{ difficulty }})
+      }});
+      setJson(responseBox, payload);
+      await refreshState();
+    }}
+
+    async function postAction() {{
+      errorBox.textContent = "";
+      let action;
+      try {{
+        action = JSON.parse(document.getElementById("action-json").value);
+      }} catch (error) {{
+        errorBox.textContent = "Action JSON is invalid: " + error.message;
+        return;
+      }}
+
+      try {{
+        const payload = await fetchJson("/step", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ action }})
+        }});
+        setJson(responseBox, payload);
+        await refreshState();
+      }} catch (error) {{
+        errorBox.textContent = String(error.message || error);
+      }}
+    }}
+
+    document.getElementById("reset-btn").addEventListener("click", resetEpisode);
+    document.getElementById("state-btn").addEventListener("click", refreshState);
+    document.getElementById("step-btn").addEventListener("click", postAction);
+    refreshState().catch((error) => {{
+      errorBox.textContent = String(error.message || error);
+    }});
+  </script>
+</body>
+</html>"""
+
+
 def create_app(
     env_factory: Callable[[], Environment[Any, Observation, State]]
     | type[Environment[Any, Observation, State]],
@@ -194,6 +498,10 @@ def create_app(
 
         action: Dict[str, Any]
         timeout_s: float | None = None
+
+    @app.get("/", response_class=HTMLResponse)
+    async def home() -> HTMLResponse:
+        return HTMLResponse(_root_page_html(env_name))
 
     @app.get("/health")
     async def health() -> Dict[str, str]:

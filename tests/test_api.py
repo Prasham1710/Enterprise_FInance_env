@@ -20,6 +20,10 @@ async def test_api_smoke_flow() -> None:
     transport = httpx.ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        home = await client.get("/")
+        assert home.status_code == 200
+        assert "Enterprise Finance OpenEnv" in home.text
+
         health = await client.get("/health")
         assert health.status_code == 200
 
