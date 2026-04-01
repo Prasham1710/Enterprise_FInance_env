@@ -53,6 +53,8 @@ Use exactly one tool call on each turn. Prefer safe, incremental actions:
 - PostEliminationEntry only when you are confident the residual and account are correct.
 
 Never invent transaction ids, FX rates, dates, or accounts.
+Never link two rows with the same side.
+The first argument of LinkTransactions must reference a debit row, and the second must reference a credit row.
 """
 
 JSON_FALLBACK_SYSTEM_PROMPT = """You are the Consolidation Controller for a GAAP-compliant enterprise finance simulation.
@@ -177,10 +179,41 @@ def _observation_digest(observation: EnterpriseFinanceObservation) -> dict[str, 
     return {
         "feedback_message": observation.feedback_message,
         "unmatched_row_count": len(rows),
+        "row_counts_by_side": {
+            "debit": sum(1 for row in rows if row.side == "debit"),
+            "credit": sum(1 for row in rows if row.side == "credit"),
+        },
         "sample_rows": sample_rows,
         "fx_rates_sample": dict(list(observation.fx_rates.items())[:10]),
         "unstructured_invoices_sample": invoice_sample,
         "dispute_inbox_sample": dispute_sample,
+    }
+
+
+def _known_rows_digest(known_rows: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    rows = list(known_rows.values())
+    grouped: dict[str, dict[str, str]] = {}
+    for row in rows:
+        bucket = grouped.setdefault(_normalize_reference(row["reference"]), {})
+        bucket[row["side"]] = row["txn_id"]
+
+    paired_reference_preview: list[dict[str, Any]] = []
+    for reference, bucket in list(grouped.items())[:12]:
+        debit = bucket.get("debit")
+        credit = bucket.get("credit")
+        if debit and credit:
+            paired_reference_preview.append(
+                {
+                    "reference": reference,
+                    "debit_txn_id": debit,
+                    "credit_txn_id": credit,
+                }
+            )
+
+    return {
+        "known_row_count": len(rows),
+        "known_rows_sample": rows[:16],
+        "paired_reference_preview": paired_reference_preview,
     }
 
 
@@ -189,6 +222,8 @@ def _build_user_prompt(
     observation: EnterpriseFinanceObservation,
     state: EnterpriseFinanceState,
     history: list[str],
+    known_rows: dict[str, dict[str, Any]],
+    local_rejection: str | None = None,
 ) -> str:
     history_block = "\n".join(history[-4:]) if history else "None"
     prompt_payload = {
@@ -199,7 +234,9 @@ def _build_user_prompt(
         "unmatched_valid_count": state.unmatched_valid_count,
         "total_reward": state.total_reward,
         "observation": _observation_digest(observation),
+        "known_context": _known_rows_digest(known_rows),
         "recent_history": history_block,
+        "local_rejection": local_rejection,
     }
     return json.dumps(prompt_payload, indent=2)
 
@@ -320,6 +357,45 @@ def _tool_call_to_action(name: str, arguments: dict[str, Any]) -> ActionLike:
 
 def _json_dict_to_action(payload: dict[str, Any]) -> ActionLike:
     return EnterpriseFinanceActionPayload.model_validate(payload).root
+
+
+def _register_known_rows(
+    known_rows: dict[str, dict[str, Any]],
+    observation: EnterpriseFinanceObservation,
+) -> None:
+    for row in observation.structured_ledgers:
+        known_rows[row.txn_id] = {
+            "txn_id": row.txn_id,
+            "entity_id": row.entity_id,
+            "counterparty_entity_id": row.counterparty_entity_id,
+            "account_code": row.account_code,
+            "side": row.side,
+            "amount": row.amount,
+            "currency": row.currency,
+            "txn_date": row.txn_date,
+            "reference": row.reference,
+            "has_fx_adjustment": row.has_fx_adjustment,
+            "disputed": row.disputed,
+        }
+
+
+def _validate_action_locally(
+    action: ActionLike,
+    known_rows: dict[str, dict[str, Any]],
+) -> str | None:
+    if isinstance(action, LinkTransactions):
+        debit = known_rows.get(action.debit_txn_id)
+        credit = known_rows.get(action.credit_txn_id)
+        if debit is None or credit is None:
+            return "One or more transaction ids are unknown in the observed context. Use only ids shown in the observation or known context."
+        if debit["side"] != "debit":
+            return f"{action.debit_txn_id} is not a debit row."
+        if credit["side"] != "credit":
+            return f"{action.credit_txn_id} is not a credit row."
+    if isinstance(action, ApplyForexAdjustment):
+        if action.txn_id not in known_rows:
+            return f"{action.txn_id} is unknown in the observed context."
+    return None
 
 
 def _fallback_action(observation: EnterpriseFinanceObservation) -> ActionLike:
@@ -461,17 +537,54 @@ async def run_openai_episode(
     tools = _build_tools()
     result = await client.reset(difficulty=difficulty)
     current_state = await client.state()
+    known_rows: dict[str, dict[str, Any]] = {}
+    _register_known_rows(known_rows, result.observation)
 
     for step_index in range(1, max_steps + 1):
-        user_prompt = _build_user_prompt(
-            step_index,
-            result.observation,
-            current_state,
-            history,
-        )
-        action: ActionLike
-        try:
-            if _provider_prefers_json_fallback(api_base_url):
+        local_rejection: str | None = None
+        action: ActionLike = _fallback_action(result.observation)
+
+        for _attempt in range(3):
+            user_prompt = _build_user_prompt(
+                step_index,
+                result.observation,
+                current_state,
+                history,
+                known_rows,
+                local_rejection=local_rejection,
+            )
+            try:
+                if _provider_prefers_json_fallback(api_base_url):
+                    action = _fallback_json_completion(
+                        llm_client=llm_client,
+                        model=model,
+                        user_prompt=user_prompt,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                else:
+                    completion = llm_client.chat.completions.create(
+                        model=model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        tool_choice="required",
+                        parallel_tool_calls=False,
+                        tools=tools,
+                        messages=[
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    )
+                    message = completion.choices[0].message
+                    tool_call = message.tool_calls[0] if getattr(message, "tool_calls", None) else None
+                    if tool_call is None:
+                        action = _fallback_action(result.observation)
+                    else:
+                        arguments = json.loads(tool_call.function.arguments or "{}")
+                        action = _tool_call_to_action(tool_call.function.name, arguments)
+            except Exception as exc:  # noqa: BLE001
+                if "tool_use_failed" not in str(exc) and "Failed to call a function" not in str(exc):
+                    raise
                 action = _fallback_json_completion(
                     llm_client=llm_client,
                     model=model,
@@ -479,39 +592,14 @@ async def run_openai_episode(
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
-            else:
-                completion = llm_client.chat.completions.create(
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    tool_choice="required",
-                    parallel_tool_calls=False,
-                    tools=tools,
-                    messages=[
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                )
-                message = completion.choices[0].message
-                tool_call = message.tool_calls[0] if getattr(message, "tool_calls", None) else None
-                if tool_call is None:
-                    action = _fallback_action(result.observation)
-                else:
-                    arguments = json.loads(tool_call.function.arguments or "{}")
-                    action = _tool_call_to_action(tool_call.function.name, arguments)
-        except Exception as exc:  # noqa: BLE001
-            if "tool_use_failed" not in str(exc) and "Failed to call a function" not in str(exc):
-                raise
-            action = _fallback_json_completion(
-                llm_client=llm_client,
-                model=model,
-                user_prompt=user_prompt,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+
+            local_rejection = _validate_action_locally(action, known_rows)
+            if local_rejection is None:
+                break
 
         result = await client.step(action)
         current_state = await client.state()
+        _register_known_rows(known_rows, result.observation)
         history.append(
             f"step={step_index} reward={(result.reward or 0.0):+.2f} "
             f"unmatched={current_state.unmatched_valid_count} "
